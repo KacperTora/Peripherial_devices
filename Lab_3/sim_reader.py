@@ -11,6 +11,7 @@ conn = None
 def hx(b):
     return " ".join(f"{x:02X}" for x in b)
 
+
 def send(apdu):
     data, sw1, sw2 = conn.transmit(list(apdu))
     return bytes(data), (sw1 << 8) | sw2
@@ -24,7 +25,12 @@ def select(fid):
     return info
 
 
-def read_records(ef):
+def ask_record():
+    s = input("Numer rekordu (Enter = wszystkie): ").strip()
+    return int(s) if s else None
+
+
+def read_records(ef, only=None):
     select(0x3F00)
     select(0x7F10)
     info = select(ef)
@@ -33,15 +39,23 @@ def read_records(ef):
     count = size // rec_len
     print(f"Plik {ef:04X}: {count} rekordów po {rec_len} B")
 
+    if only is None:
+        numbers = range(1, count + 1)
+    elif 1 <= only <= count:
+        numbers = [only]
+    else:
+        raise Exception(f"Nie ma rekordu {only}, plik ma rekordy 1-{count}.")
+
     records = []
-    for i in range(1, count + 1):
+    for i in numbers:
         data, sw = send([0xA0, 0xB2, i, 0x04, rec_len])
         if sw == 0x9804:
             raise Exception("Karta wymaga PIN-u (opcja 4).")
         if sw != 0x9000:
             raise Exception(f"READ RECORD {i} -> {sw:04X}")
-        records.append(data)
+        records.append((i, data))
     return records
+
 
 def send_user_command():
     apdu = bytes.fromhex(input("APDU, np. A0 A4 00 00 02 3F 00: "))
@@ -60,9 +74,13 @@ def verify_pin():
     _, sw = send(apdu)
     print("PIN poprawny" if sw == 0x9000 else f"Odpowiedź: {sw:04X}")
 
+
 def read_contacts():
-    for i, rec in enumerate(read_records(0x6F3A), 1):
+    rows = read_records(0x6F3A, ask_record())
+    for i, rec in rows:
         if all(b == 0xFF for b in rec):
+            if len(rows) == 1:
+                print(f"{i:3}. (pusty)")
             continue
         x = len(rec) - 14
         name = decode_name(rec[:x])
@@ -74,16 +92,20 @@ def read_contacts():
 def decode_name(b):
     if b[0] == 0x80:
         n = (len(b) - 1) // 2 * 2
-        return b[1:1 + n].decode("utf-16-be").rstrip("￿")
+        return b[1:1 + n].decode("utf-16-be").rstrip("\uffff")
     return gsm_text(b.split(b"\xff")[0])
+
 
 STATUS = {0x01: "odebrany, przeczytany", 0x03: "odebrany, nieprzeczytany",
           0x05: "wysłany", 0x07: "do wysłania"}
 
 
 def read_sms():
-    for i, r in enumerate(read_records(0x6F3C), 1):
+    rows = read_records(0x6F3C, ask_record())
+    for i, r in rows:
         if r[0] & 0x01 == 0:
+            if len(rows) == 1:
+                print(f"--- SMS {i}: pusty ---")
             continue
         print(f"\n--- SMS {i}: {STATUS.get(r[0], hex(r[0]))} ---")
         print("PDU:      ", hx(r[1:].rstrip(b"\xff")))
@@ -134,6 +156,7 @@ def decode_pdu(p):
     print(f"Kodowanie: DCS={dcs:02X}, długość={udl}")
     print("Treść:    ", text)
 
+
 def bcd(b):
     digits = "0123456789*#p??"
     out = ""
@@ -182,6 +205,7 @@ def gsm_text(s):
             out += GSM[s[k] & 0x7F]
         k += 1
     return out
+
 
 def main():
     global conn
